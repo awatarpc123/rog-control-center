@@ -1,0 +1,11 @@
+[Unit]
+Description=Restore ROG Control Center settings on boot
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/rog-cc-helper restore
+
+[Install]
+WantedBy=multi-user.target

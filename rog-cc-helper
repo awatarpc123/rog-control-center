@@ -1,0 +1,331 @@
+#!/bin/bash
+# rog-cc-helper — root helper for ROG Control Center
+# Installed to /usr/local/bin/rog-cc-helper
+# All sysfs writes go through this script via pkexec
+set -euo pipefail
+
+ASUS_PLATFORM="/sys/devices/platform/asus-nb-wmi"
+BAT0="/sys/class/power_supply/BAT0"
+HWMON_FAN="/sys/class/hwmon/hwmon7"
+HWMON_CURVE="/sys/class/hwmon/hwmon8"
+PERSIST_DIR="/etc/rog-control-center"
+
+write_sysfs() {
+    local path="$1" value="$2"
+    if [ ! -f "$path" ]; then
+        echo "ERROR: $path not found" >&2
+        return 1
+    fi
+    echo "$value" > "$path" 2>/dev/null || {
+        echo "ERROR: Failed to write '$value' to $path" >&2
+        return 1
+    }
+}
+
+persist_setting() {
+    mkdir -p "$PERSIST_DIR"
+    local key="$1" value="$2"
+    # Store as key=value in config file
+    local conf="$PERSIST_DIR/settings.conf"
+    touch "$conf"
+    if grep -q "^${key}=" "$conf" 2>/dev/null; then
+        sed -i "s|^${key}=.*|${key}=${value}|" "$conf"
+    else
+        echo "${key}=${value}" >> "$conf"
+    fi
+}
+
+cmd_get() {
+    # Read current values — no root needed but kept here for uniformity
+    case "$1" in
+        battery-limit)
+            cat "$BAT0/charge_control_end_threshold" 2>/dev/null || echo "N/A" ;;
+        battery-capacity)
+            cat "$BAT0/capacity" 2>/dev/null || echo "N/A" ;;
+        battery-status)
+            cat "$BAT0/status" 2>/dev/null || echo "N/A" ;;
+        thermal-policy)
+            cat "$ASUS_PLATFORM/throttle_thermal_policy" 2>/dev/null || echo "N/A" ;;
+        dgpu-disable)
+            cat "$ASUS_PLATFORM/dgpu_disable" 2>/dev/null || echo "N/A" ;;
+        panel-od)
+            cat "$ASUS_PLATFORM/panel_od" 2>/dev/null || echo "N/A" ;;
+        boot-sound)
+            cat "$ASUS_PLATFORM/boot_sound" 2>/dev/null || echo "N/A" ;;
+        ppt-pl1)
+            cat "$ASUS_PLATFORM/ppt_pl1_spl" 2>/dev/null || echo "N/A" ;;
+        ppt-pl2)
+            cat "$ASUS_PLATFORM/ppt_pl2_sppt" 2>/dev/null || echo "N/A" ;;
+        cpu-temp)
+            # k10temp Tctl in millidegrees
+            for hwmon in /sys/class/hwmon/hwmon*/; do
+                if [ "$(cat "${hwmon}name" 2>/dev/null)" = "k10temp" ]; then
+                    cat "${hwmon}temp1_input" 2>/dev/null || echo "N/A"
+                    return
+                fi
+            done
+            echo "N/A" ;;
+        gpu-temp)
+            for hwmon in /sys/class/hwmon/hwmon*/; do
+                if [ "$(cat "${hwmon}name" 2>/dev/null)" = "amdgpu" ]; then
+                    cat "${hwmon}temp1_input" 2>/dev/null || echo "N/A"
+                    return
+                fi
+            done
+            echo "N/A" ;;
+        fan-cpu)
+            cat "$HWMON_FAN/fan1_input" 2>/dev/null || echo "0" ;;
+        fan-gpu)
+            cat "$HWMON_FAN/fan2_input" 2>/dev/null || echo "0" ;;
+        fan-curve-cpu)
+            local out=""
+            for i in $(seq 1 8); do
+                local t=$(cat "$HWMON_CURVE/pwm1_auto_point${i}_temp" 2>/dev/null || echo "0")
+                local p=$(cat "$HWMON_CURVE/pwm1_auto_point${i}_pwm" 2>/dev/null || echo "0")
+                out+="${t}:${p},"
+            done
+            echo "${out%,}" ;;
+        fan-curve-gpu)
+            local out=""
+            for i in $(seq 1 8); do
+                local t=$(cat "$HWMON_CURVE/pwm2_auto_point${i}_temp" 2>/dev/null || echo "0")
+                local p=$(cat "$HWMON_CURVE/pwm2_auto_point${i}_pwm" 2>/dev/null || echo "0")
+                out+="${t}:${p},"
+            done
+            echo "${out%,}" ;;
+        fan-curve-enabled)
+            local cpu=$(cat "$HWMON_CURVE/pwm1_enable" 2>/dev/null || echo "0")
+            local gpu=$(cat "$HWMON_CURVE/pwm2_enable" 2>/dev/null || echo "0")
+            echo "${cpu}:${gpu}" ;;
+        power-draw)
+            cat "$BAT0/power_now" 2>/dev/null || echo "N/A" ;;
+        all)
+            # Dump all values as key=value for the GUI to parse
+            echo "battery_limit=$(cat "$BAT0/charge_control_end_threshold" 2>/dev/null || echo N/A)"
+            echo "battery_capacity=$(cat "$BAT0/capacity" 2>/dev/null || echo N/A)"
+            echo "battery_status=$(cat "$BAT0/status" 2>/dev/null || echo N/A)"
+            echo "thermal_policy=$(cat "$ASUS_PLATFORM/throttle_thermal_policy" 2>/dev/null || echo N/A)"
+            echo "dgpu_disable=$(cat "$ASUS_PLATFORM/dgpu_disable" 2>/dev/null || echo N/A)"
+            echo "panel_od=$(cat "$ASUS_PLATFORM/panel_od" 2>/dev/null || echo N/A)"
+            echo "boot_sound=$(cat "$ASUS_PLATFORM/boot_sound" 2>/dev/null || echo N/A)"
+            echo "ppt_pl1=$(cat "$ASUS_PLATFORM/ppt_pl1_spl" 2>/dev/null || echo N/A)"
+            echo "ppt_pl2=$(cat "$ASUS_PLATFORM/ppt_pl2_sppt" 2>/dev/null || echo N/A)"
+            echo "fan_cpu=$(cat "$HWMON_FAN/fan1_input" 2>/dev/null || echo 0)"
+            echo "fan_gpu=$(cat "$HWMON_FAN/fan2_input" 2>/dev/null || echo 0)"
+            echo "power_now=$(cat "$BAT0/power_now" 2>/dev/null || echo N/A)"
+            # CPU temp
+            for hwmon in /sys/class/hwmon/hwmon*/; do
+                if [ "$(cat "${hwmon}name" 2>/dev/null)" = "k10temp" ]; then
+                    echo "cpu_temp=$(cat "${hwmon}temp1_input" 2>/dev/null || echo N/A)"
+                    break
+                fi
+            done
+            for hwmon in /sys/class/hwmon/hwmon*/; do
+                if [ "$(cat "${hwmon}name" 2>/dev/null)" = "amdgpu" ]; then
+                    echo "gpu_temp=$(cat "${hwmon}temp1_input" 2>/dev/null || echo N/A)"
+                    break
+                fi
+            done
+            ;;
+        *)
+            echo "ERROR: Unknown get key: $1" >&2; return 1 ;;
+    esac
+}
+
+cmd_set() {
+    case "$1" in
+        battery-limit)
+            local val="$2"
+            if [ "$val" -lt 60 ] || [ "$val" -gt 100 ] 2>/dev/null; then
+                echo "ERROR: battery limit must be 60-100" >&2; return 1
+            fi
+            write_sysfs "$BAT0/charge_control_end_threshold" "$val"
+            persist_setting "battery_limit" "$val"
+            echo "OK: battery limit = ${val}%"
+            ;;
+        thermal-policy)
+            # 0=balanced, 1=turbo, 2=silent
+            local val="$2"
+            if ! [[ "$val" =~ ^[012]$ ]]; then
+                echo "ERROR: thermal policy must be 0(balanced), 1(turbo), 2(silent)" >&2; return 1
+            fi
+            write_sysfs "$ASUS_PLATFORM/throttle_thermal_policy" "$val"
+            persist_setting "thermal_policy" "$val"
+            echo "OK: thermal policy = $val"
+            ;;
+        dgpu-disable)
+            local val="$2"
+            if ! [[ "$val" =~ ^[01]$ ]]; then
+                echo "ERROR: dgpu-disable must be 0(enabled) or 1(disabled)" >&2; return 1
+            fi
+            write_sysfs "$ASUS_PLATFORM/dgpu_disable" "$val"
+            persist_setting "dgpu_disable" "$val"
+            echo "OK: dgpu_disable = $val"
+            ;;
+        panel-od)
+            local val="$2"
+            if ! [[ "$val" =~ ^[01]$ ]]; then
+                echo "ERROR: panel-od must be 0 or 1" >&2; return 1
+            fi
+            write_sysfs "$ASUS_PLATFORM/panel_od" "$val"
+            persist_setting "panel_od" "$val"
+            echo "OK: panel_od = $val"
+            ;;
+        boot-sound)
+            local val="$2"
+            if ! [[ "$val" =~ ^[01]$ ]]; then
+                echo "ERROR: boot-sound must be 0 or 1" >&2; return 1
+            fi
+            write_sysfs "$ASUS_PLATFORM/boot_sound" "$val"
+            persist_setting "boot_sound" "$val"
+            echo "OK: boot_sound = $val"
+            ;;
+        ppt-pl1)
+            local val="$2"
+            if [ "$val" -lt 5 ] || [ "$val" -gt 125 ] 2>/dev/null; then
+                echo "ERROR: SPL must be 5-125W" >&2; return 1
+            fi
+            write_sysfs "$ASUS_PLATFORM/ppt_pl1_spl" "$val"
+            persist_setting "ppt_pl1" "$val"
+            echo "OK: ppt_pl1_spl = ${val}W"
+            ;;
+        ppt-pl2)
+            local val="$2"
+            if [ "$val" -lt 5 ] || [ "$val" -gt 125 ] 2>/dev/null; then
+                echo "ERROR: SPPT must be 5-125W" >&2; return 1
+            fi
+            write_sysfs "$ASUS_PLATFORM/ppt_pl2_sppt" "$val"
+            persist_setting "ppt_pl2" "$val"
+            echo "OK: ppt_pl2_sppt = ${val}W"
+            ;;
+        fan-curve-cpu)
+            # Format: "temp1:pwm1,temp2:pwm2,...,temp8:pwm8"
+            IFS=',' read -ra POINTS <<< "$2"
+            if [ ${#POINTS[@]} -ne 8 ]; then
+                echo "ERROR: fan curve must have exactly 8 points" >&2; return 1
+            fi
+            for i in $(seq 0 7); do
+                IFS=':' read -r t p <<< "${POINTS[$i]}"
+                write_sysfs "$HWMON_CURVE/pwm1_auto_point$((i+1))_temp" "$t"
+                write_sysfs "$HWMON_CURVE/pwm1_auto_point$((i+1))_pwm" "$p"
+            done
+            persist_setting "fan_curve_cpu" "$2"
+            echo "OK: CPU fan curve set"
+            ;;
+        fan-curve-gpu)
+            IFS=',' read -ra POINTS <<< "$2"
+            if [ ${#POINTS[@]} -ne 8 ]; then
+                echo "ERROR: fan curve must have exactly 8 points" >&2; return 1
+            fi
+            for i in $(seq 0 7); do
+                IFS=':' read -r t p <<< "${POINTS[$i]}"
+                write_sysfs "$HWMON_CURVE/pwm2_auto_point$((i+1))_temp" "$t"
+                write_sysfs "$HWMON_CURVE/pwm2_auto_point$((i+1))_pwm" "$p"
+            done
+            persist_setting "fan_curve_gpu" "$2"
+            echo "OK: GPU fan curve set"
+            ;;
+        fan-curve-enable)
+            # Format: "cpu_enable:gpu_enable" (0=off, 1=manual, 2=auto)
+            IFS=':' read -r cpu gpu <<< "$2"
+            write_sysfs "$HWMON_CURVE/pwm1_enable" "$cpu"
+            write_sysfs "$HWMON_CURVE/pwm2_enable" "$gpu"
+            persist_setting "fan_curve_enable" "$2"
+            echo "OK: fan curve enable = $2"
+            ;;
+        *)
+            echo "ERROR: Unknown set key: $1" >&2; return 1 ;;
+    esac
+}
+
+cmd_restore() {
+    # Restore all persisted settings (called by systemd on boot)
+    local conf="$PERSIST_DIR/settings.conf"
+    if [ ! -f "$conf" ]; then
+        echo "No saved settings to restore"
+        return 0
+    fi
+
+    echo "Restoring saved settings..."
+    while IFS='=' read -r key value; do
+        [ -z "$key" ] && continue
+        [[ "$key" =~ ^# ]] && continue
+        case "$key" in
+            battery_limit)
+                write_sysfs "$BAT0/charge_control_end_threshold" "$value" && echo "  battery limit = ${value}%" ;;
+            thermal_policy)
+                write_sysfs "$ASUS_PLATFORM/throttle_thermal_policy" "$value" && echo "  thermal policy = $value" ;;
+            dgpu_disable)
+                write_sysfs "$ASUS_PLATFORM/dgpu_disable" "$value" && echo "  dgpu_disable = $value" ;;
+            panel_od)
+                write_sysfs "$ASUS_PLATFORM/panel_od" "$value" && echo "  panel_od = $value" ;;
+            boot_sound)
+                write_sysfs "$ASUS_PLATFORM/boot_sound" "$value" && echo "  boot_sound = $value" ;;
+            ppt_pl1)
+                write_sysfs "$ASUS_PLATFORM/ppt_pl1_spl" "$value" && echo "  ppt_pl1 = ${value}W" ;;
+            ppt_pl2)
+                write_sysfs "$ASUS_PLATFORM/ppt_pl2_sppt" "$value" && echo "  ppt_pl2 = ${value}W" ;;
+            fan_curve_cpu)
+                IFS=',' read -ra POINTS <<< "$value"
+                for i in $(seq 0 7); do
+                    IFS=':' read -r t p <<< "${POINTS[$i]}"
+                    write_sysfs "$HWMON_CURVE/pwm1_auto_point$((i+1))_temp" "$t"
+                    write_sysfs "$HWMON_CURVE/pwm1_auto_point$((i+1))_pwm" "$p"
+                done
+                echo "  CPU fan curve restored" ;;
+            fan_curve_gpu)
+                IFS=',' read -ra POINTS <<< "$value"
+                for i in $(seq 0 7); do
+                    IFS=':' read -r t p <<< "${POINTS[$i]}"
+                    write_sysfs "$HWMON_CURVE/pwm2_auto_point$((i+1))_temp" "$t"
+                    write_sysfs "$HWMON_CURVE/pwm2_auto_point$((i+1))_pwm" "$p"
+                done
+                echo "  GPU fan curve restored" ;;
+            fan_curve_enable)
+                IFS=':' read -r cpu gpu <<< "$value"
+                write_sysfs "$HWMON_CURVE/pwm1_enable" "$cpu"
+                write_sysfs "$HWMON_CURVE/pwm2_enable" "$gpu"
+                echo "  fan curve enable = $value" ;;
+        esac
+    done < "$conf"
+    echo "Restore complete"
+}
+
+# --- Main ---
+case "${1:-}" in
+    get)
+        [ -z "${2:-}" ] && { echo "Usage: rog-cc-helper get <key>" >&2; exit 1; }
+        cmd_get "$2"
+        ;;
+    set)
+        [ -z "${2:-}" ] || [ -z "${3:-}" ] && { echo "Usage: rog-cc-helper set <key> <value>" >&2; exit 1; }
+        cmd_set "$2" "$3"
+        ;;
+    restore)
+        cmd_restore
+        ;;
+    *)
+        echo "ROG Control Center Helper"
+        echo ""
+        echo "Usage: rog-cc-helper <command> [args]"
+        echo ""
+        echo "Commands:"
+        echo "  get <key>          Read a value"
+        echo "  set <key> <value>  Write a value (requires root)"
+        echo "  restore            Restore saved settings (boot)"
+        echo ""
+        echo "Keys:"
+        echo "  battery-limit     Charge threshold (60-100)"
+        echo "  thermal-policy    0=balanced, 1=turbo, 2=silent"
+        echo "  dgpu-disable      0=dGPU on, 1=dGPU off"
+        echo "  panel-od          0=off, 1=on"
+        echo "  boot-sound        0=off, 1=on"
+        echo "  ppt-pl1           Sustained power limit (5-125W)"
+        echo "  ppt-pl2           Slow PPT (5-125W)"
+        echo "  fan-curve-cpu     8 points: t1:p1,t2:p2,...,t8:p8"
+        echo "  fan-curve-gpu     8 points: t1:p1,t2:p2,...,t8:p8"
+        echo "  fan-curve-enable  cpu:gpu (0=off,1=manual,2=auto)"
+        echo "  all               Read all values"
+        exit 1
+        ;;
+esac

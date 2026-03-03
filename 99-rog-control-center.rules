@@ -1,0 +1,9 @@
+// Polkit rules: allow wheel users to run rog-cc-helper without password
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec" &&
+        action.lookup("program") == "/usr/local/bin/rog-cc-helper" &&
+        subject.isInGroup("wheel") &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

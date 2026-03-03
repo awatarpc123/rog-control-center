@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ROG Control Center
+GenericName=ASUS ROG Hardware Manager
+Comment=Manage battery, performance, GPU, fans, and display on ASUS ROG laptops
+Exec=/usr/local/bin/rog-control-center
+Icon=preferences-system
+Terminal=false
+Categories=System;Settings;HardwareSettings;
+Keywords=asus;rog;battery;fan;gpu;thermal;performance;
+StartupNotify=true
